@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -ex
+
+# Imports an outside result in place of one stage (see run_capsule.py).
+python -u run_capsule.py "$@"

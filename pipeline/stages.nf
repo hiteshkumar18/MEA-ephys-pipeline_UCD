@@ -17,6 +17,12 @@ include { nwb_ecephys } from './modules/nwb_ecephys'
 include { nwb_units } from './modules/nwb_units'
 include { bundle_stage as PACK_DISPATCH; bundle_stage as PACK_PREPARED; bundle_stage as PACK_SORTED;
           bundle_stage as PACK_ANALYZED; bundle_stage as PACK_REPORTED; bundle_stage as PACK_EXPORTED } from './modules/bundle_stage'
+include { import_prepared; import_sorted } from './modules/import_outside'
+// The imports' own aliases, so an import can run in one launch with the stages after it.
+include { job_dispatch as import_job_dispatch } from './modules/job_dispatch'
+include { bundle_stage as PACK_IMPORT_DISPATCH; bundle_stage as PACK_IMPORTED_PREPARED;
+          bundle_stage as PACK_IMPORTED_SORTED } from './modules/bundle_stage'
+include { verify_stage as VERIFY_IMPORT_PREPARED } from './modules/verify_stage'
 include { verify_stage as VERIFY_PREPARED; verify_stage as VERIFY_SORTED;
           verify_stage as VERIFY_ANALYZED; verify_stage as VERIFY_REPORTED } from './modules/verify_stage'
 
@@ -130,6 +136,62 @@ workflow MEA_PREPROCESSING {
     PACK_PREPARED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
     emit:
     units = PACK_PREPARED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+}
+
+// Opt-in: an outside cleaned recording in place of preprocessing. Dispatch,
+// the prepared boundary and its checks are the ones MEA_PREPROCESSING uses.
+// `outside`: unit_id -> the outside recording's folder (or one subfolder per
+// recording, named after it).
+workflow MEA_IMPORT_PREPARED {
+    take: units; settings; context; outside
+    main:
+    valid = stageInputs(units)
+    calls = valid.map{ meta,path -> tuple(taskOptions('job_dispatch',settings,context,meta),path) }
+    import_job_dispatch(calls.map{ cfg,path -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/job_dispatch/code"))),calls.map{ cfg,path -> path })
+    dispatch_join = import_job_dispatch.out.unit_results.map{ cfg,execution,results,inputs,max_duration ->
+        tuple(cfg.unit_id,producer(cfg,execution,results,inputs)+[duration:max_duration])
+    }.join(keyedUnits(valid),failOnDuplicate:true,failOnMismatch:true)
+    dispatch_requests = dispatch_join.map{ id,p,original ->
+        def cfg = p.settings
+        def request = [schema_version:1,phase:'dispatch',unit_id:cfg.unit_id,unit_meta:cfg.unit_meta,context:stageContext(context),
+            pieces:[[results:0,inputs:1,producer_location_identity:cfg.producer_location_identity]],duration:2,source:3,input_count:4,
+            processes:[[name:'job_dispatch',execution:p.execution,capsule_pin:cfg.capsule_pin,args:cfg.args]]]
+        tuple(boundaryOptions('nwb',settings,context,cfg.unit_meta,false),request,[p.results,p.inputs,p.duration,original.path])
+    }
+    PACK_IMPORT_DISPATCH(dispatch_requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    dispatched = PACK_IMPORT_DISPATCH.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+    imp_calls = dispatched.map{ meta,path ->
+        if (!outside[meta.unit_id]) error "No outside recording given for ${meta.unit_id} (--import_path)."
+        tuple(taskOptions('import_prepared',settings,context,meta),path,file(outside[meta.unit_id],checkIfExists:true)) }
+    import_prepared(imp_calls.map{ cfg,path,o -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/import_outside/code"))),
+        imp_calls.map{ cfg,path,o -> duration(path) },imp_calls.map{ cfg,path,o -> rawSession(path) },
+        imp_calls.map{ cfg,path,o -> family(path,'job_') },imp_calls.map{ cfg,path,o -> o })
+    prepared_join = keyedProducers(import_prepared.out.unit_results).join(keyedUnits(dispatched),failOnDuplicate:true,failOnMismatch:true)
+    requests = prepared_join.map{ id,p,prior -> assemble('prepared',prior.meta,settings,context,prior.path,[p+[name:'import_prepared']]) }
+    PACK_IMPORTED_PREPARED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    emit:
+    units = PACK_IMPORTED_PREPARED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+}
+
+// Opt-in: an outside Kilosort4 sorting in place of MEA_KILOSORT4, on a
+// verified prepared bundle (the pipeline's own or an imported one).
+workflow MEA_IMPORT_SORTED {
+    take: units; settings; context; outside
+    main:
+    valid = stageInputs(units).map{ meta,path -> tuple(boundaryOptions('prepared',settings,context,meta,false),path) }
+    VERIFY_IMPORT_PREPARED(valid,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    verified = VERIFY_IMPORT_PREPARED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+    calls = verified.map{ meta,path ->
+        if (!outside[meta.unit_id]) error "No outside sorting given for ${meta.unit_id} (--import_path)."
+        tuple(taskOptions('import_sorted',settings,context,meta),path,file(outside[meta.unit_id],checkIfExists:true)) }
+    import_sorted(calls.map{ cfg,path,o -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/import_outside/code"))),
+        calls.map{ cfg,path,o -> duration(path) },calls.map{ cfg,path,o -> children(path.resolve('data')).findAll{ !it.name.equals('ecephys_session') } },
+        calls.map{ cfg,path,o -> o })
+    joined = keyedProducers(import_sorted.out.unit_results).join(keyedUnits(verified),failOnDuplicate:true,failOnMismatch:true)
+    requests = joined.map{ id,p,prior -> assemble('sorted',prior.meta,settings,context,prior.path,[p+[name:'import_sorted']]) }
+    PACK_IMPORTED_SORTED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    emit:
+    units = PACK_IMPORTED_SORTED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
 }
 
 workflow MEA_KILOSORT4 {
