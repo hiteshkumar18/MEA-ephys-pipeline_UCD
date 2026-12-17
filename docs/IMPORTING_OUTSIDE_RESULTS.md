@@ -33,10 +33,14 @@ Then the next stage continues as usual: `--stage sorting` after
 
 Starting from a recording read outside this pipeline needs no import stage:
 the dispatcher's own SpikeInterface loader reads it (`--params_file` with a
-`job_dispatch` section: `"input": "spikeinterface"`, `"spikeinterface_info":
-{"reader_type": "binaryfolder", "reader_kwargs": {"folder_path":
-"../data/ecephys_session"}}`, given the saved recording as the unit's input).
-The MEA Bench uses this when MEA-Analysis reads the Maxwell file.
+`job_dispatch` section: `"input": "spikeinterface"`, `"spikeinterface_info"`: how to read it, inline or as a JSON file, given the
+saved recording as the unit's input).
+The MEA Bench uses this when MEA-Analysis reads the Maxwell file, saved as
+a raw binary file with its probe (`"reader_type": "binary"`, `"probe_paths"`):
+the dispatch boundary refuses SpikeInterface folder files (`binary.json`,
+`si_folder.json`) in its source. For such a recording the results collector
+now also re-points `file_paths` (a binary recording's list of files) as it
+does `file_path` and `folder_path`; recordings read from NWB are unchanged.
 
 Files: `capsules/import_outside/code/run_capsule.py` (the capsule),
 `pipeline/modules/import_outside.nf` (processes `import_prepared`,
