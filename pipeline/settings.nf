@@ -249,7 +249,8 @@ def processOptions(String name, Map launch) {
         quality_control_collector: 'QUALITY_CONTROL_COLLECTOR', nwb_ecephys: 'NWB_ECEPHYS',
         nwb_units: 'NWB_UNITS']
     // An imported outside result stands in for the stage it replaces (modules/import_outside.nf).
-    def importRoles = [import_prepared: 'preprocessing', import_sorted: 'spikesort_kilosort4']
+    def importRoles = [import_prepared: 'preprocessing', import_sorted: 'spikesort_kilosort4',
+        import_analyzed: 'postprocessing', import_curated: 'curation', import_reported: 'report_generation']
     if (!(name in pinKeys) && !(name in ['report_generation', 'burst_detection']) && !(name in importRoles)) {
         error "Unknown MEA process: ${name}"
     }

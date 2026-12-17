@@ -1,9 +1,10 @@
 # Importing an outside result in place of one stage (draft, opt-in)
 
 A draft for review: nothing changes for existing invocations. It lets a run
-start from a cleaned recording or a Kilosort4 sorting made outside this
-pipeline (for example by MEA-Analysis on the lab's MEA Bench) and continue with
-this pipeline's own stages and checks.
+take a cleaned recording, a Kilosort4 sorting, tidied units or reports made
+outside this pipeline (for example by MEA-Analysis on the lab's MEA Bench) in
+place of one of its stages, and continue with this pipeline's own stages and
+checks.
 
 ## Why
 
@@ -20,12 +21,22 @@ direction an honest, verified entry.
 |---|---|---|---|
 | `import_prepared` | `preprocessing` | raw input as `preprocessing` does + `--import_path` (a SpikeInterface recording folder or JSON) | `preprocessed_<rec>/`, `binary_<rec>.json`, `preprocessed_<rec>.json`, `preprocessedviz_<rec>.json`, `data_process_preprocessing_<rec>.json` |
 | `import_sorted` | `sorting` | a prepared bundle (`--input_bundle`) + `--import_path` (a Kilosort4 SpikeInterface sorting folder with its `spikeinterface_log.json`) | `spikesorted_<rec>/` (with the sorter log), `data_process_spikesorting_<rec>.json` |
+| `import_analyzed` | postprocessing and curation (`analysis`) | a sorted bundle + `--import_path` (a folder with `analyzer/`, a SpikeInterface SortingAnalyzer with quality metrics, template metrics, templates and unit locations, and `curation.json`, `{"kept": [unit ids], "rule": "..."}`) | `postprocessed_<rec>.zarr` (the analyzer on the bundle's prepared recording), `data_process_postprocessing_<rec>.json`; `qc_<rec>.npy` (the outside curation's decision), `unit_classifier_<rec>.csv` (every unit `unclassified`: no classifier ran), `data_process_curation_<rec>.json`. Then this pipeline's visualization and results collector, unchanged |
+| `import_reported` | `reporting` | an analyzed bundle + `--import_path` (the outside report folder: `spike_times.npy`, `network_results.json`, its other files) | `reports/<rec>/` (the outside report files, its `spike_times.npy`, a `report_summary.json`), `bursts/<rec>/` (its burst files; `network_results.json` gains `burstlets`, the name this pipeline uses for MEA-Analysis's `burst_fragments`, and `status`) |
 
-The existing boundaries (`PACK_PREPARED`, `PACK_SORTED`, their verifiers) pack
-and check the result unchanged, under their own aliases so an import can run
-in one launch with the stages after it. Then `--stage sorting` (after
-`import_prepared`) or `--stage analysis` (after `import_sorted`) continue as
-usual.
+The existing boundaries (`PACK_PREPARED`, `PACK_SORTED`, `PACK_ANALYZED`,
+`PACK_REPORTED`, their verifiers) pack and check the result unchanged, under
+their own aliases so an import can run in one launch with the stages after it.
+Then the next stage continues as usual: `--stage sorting` after
+`import_prepared`, `analysis` after `import_sorted`, `reporting` after
+`import_analyzed`, `export` after `import_reported`.
+
+Starting from a recording read outside this pipeline needs no import stage:
+the dispatcher's own SpikeInterface loader reads it (`--params_file` with a
+`job_dispatch` section: `"input": "spikeinterface"`, `"spikeinterface_info":
+{"reader_type": "binaryfolder", "reader_kwargs": {"folder_path":
+"../data/ecephys_session"}}`, given the saved recording as the unit's input).
+The MEA Bench uses this when MEA-Analysis reads the Maxwell file.
 
 Files: `capsules/import_outside/code/run_capsule.py` (the capsule),
 `pipeline/modules/import_outside.nf` (processes `import_prepared`,
@@ -33,14 +44,22 @@ Files: `capsules/import_outside/code/run_capsule.py` (the capsule),
 `MEA_IMPORT_SORTED`), `pipeline/main_stages.nf` (stage names, `--import_path`,
 `--import_producer`, per-row `"import"` in a units file),
 `pipeline/settings.nf` (the processes' options; each records its producer
-location under the role it stands in for).
+location under the role it stands in for). `MEA_IMPORT_ANALYZED` and
+`MEA_IMPORT_REPORTED` (`pipeline/stages.nf`) reuse the visualization, results
+collector, packers and verifiers under their own aliases.
 
 ## What is checked
 
 - The capsule: the outside recording has the dispatched recording's frames and
   sampling frequency; the outside sorting was made by Kilosort4 (the sorted
   boundary accepts no other sorter), its spikes lie inside the prepared
-  recording, its sampling frequency matches.
+  recording, its sampling frequency matches; the outside analyzer has the
+  extensions the analyzed boundary and the reports read, and matches the
+  prepared recording (channels, frames, rate, sample type, positions; Maxwell
+  channel names `<N>` are matched to the NWB's `ch<N> elec<M>`); the curation
+  keeps only units the analyzer has; the reported spike times are the bundle
+  analyzer's own trains, unit for unit and spike for spike, and the burst
+  result counts the same units.
 - The boundary, unchanged: completion records, frame counts, rates, sorter log,
   spike bounds, scientific fingerprints and the whole stage history.
 - The outside result is copied into the stage's results, never referenced, so
@@ -48,11 +67,15 @@ location under the role it stands in for).
 
 ## Provenance
 
-Each completion record names the import: `name` "Imported ephys preprocessing"
-or "Imported spike sorting", `code.parameters.imported_from` (the outside
-path), `code.parameters.imported_producer` (`--import_producer`), and notes that
-begin with "Imported". `stage_provenance` names the process (`import_prepared` /
-`import_sorted`). A bundle never hides that a stage ran elsewhere.
+Each completion record names the import: `name` "Imported ephys preprocessing",
+"Imported spike sorting", "Imported ephys postprocessing" or "Imported
+curation", `code.parameters.imported_from` (the outside path),
+`code.parameters.imported_producer` (`--import_producer`), and notes that begin
+with "Imported". An imported report's `report_summary.json` carries
+`imported_from`, `imported_producer` and such a note. `stage_provenance` names
+the process (`import_prepared`, `import_sorted`, `import_analyzed` and
+`import_curated`, `import_reported`). A bundle never hides that a stage ran
+elsewhere.
 
 ## Tested on real data (2026-12-16)
 
@@ -73,8 +96,7 @@ results.
 
 ## Not covered
 
-- Importing an analyzer (`analyzed`): that bundle also needs curation, the unit
-  classifier, visualization and the collected families; not drafted.
+- A unit classifier for imported units: they are all `unclassified`.
 - Several recordings per unit: the outside folder holds one subfolder per
   recording, named after it (handled, not yet run on real data; the runs above
   had one recording per unit).

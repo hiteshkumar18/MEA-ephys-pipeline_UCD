@@ -11,6 +11,18 @@ for writes, so the unchanged stage boundary packs and verifies them:
   sorted    (stands in for Kilosort4): spikesorted_<rec>/ (the outside sorting
             saved as a NumpyFolder sorting, with its sorter log) and
             data_process_spikesorting_<rec>.json.
+  analyzed  (stands in for postprocessing): postprocessed_<rec>.zarr (the outside
+            SortingAnalyzer, on the bundle's prepared recording) and
+            data_process_postprocessing_<rec>.json.
+  curated   (stands in for curation): qc_<rec>.npy (the outside curation's
+            decision per unit), unit_classifier_<rec>.csv (every unit
+            "unclassified": no classifier ran) and data_process_curation_<rec>.json.
+            Visualization and the results collector then run as in the
+            analysis stage.
+  reported  (stands in for reporting): reports/<rec>/ (the outside reports, its
+            spike_times.npy and a report_summary.json) and bursts/<rec>/ (its
+            network bursts, with fragments also under "burstlets", the name
+            the reported boundary reads).
 
 The outside result is copied into the results, never referenced, so every
 bundle stays self-contained. It must match what the pipeline dispatched: the
@@ -20,11 +32,18 @@ other sorter. Each completion record says where the result came from
 (`code.parameters.imported_from`, `imported_producer`) and its notes start with
 "Imported", so a bundle never hides that a step ran elsewhere.
 
-    python run_capsule.py prepared|sorted --outside ../data/outside_input [--producer TEXT]
+An analyzed import takes a folder with analyzer/ (a SortingAnalyzer with
+quality metrics, template metrics, templates and unit locations) and
+curation.json ({"kept": [unit ids], "rule": text}); a reported import takes
+the outside report folder (spike_times.npy, network_results.json, ...).
+
+    python run_capsule.py prepared|sorted|analyzed|curated|reported --outside ../data/outside_input [--producer TEXT]
 """
 import argparse
 import json
 import logging
+import re
+import shutil
 import sys
 import time
 from datetime import datetime, timedelta
@@ -78,7 +97,9 @@ def record(process_type, name, parameters, outputs, start, seconds, notes):
         from aind_data_schema.components.identifiers import Code
         from aind_data_schema_models.process_names import ProcessName
         kind = {"Ephys preprocessing": ProcessName.EPHYS_PREPROCESSING,
-                "Spike sorting": ProcessName.SPIKE_SORTING}[process_type]
+                "Spike sorting": ProcessName.SPIKE_SORTING,
+                "Ephys postprocessing": ProcessName.EPHYS_POSTPROCESSING,
+                "Ephys curation": ProcessName.EPHYS_CURATION}[process_type]
         return DataProcess(process_type=kind, stage=ProcessStage.PROCESSING, name=name,
                            experimenters=["MEA Bench import"],
                            code=Code(url=URL, version=VERSION, parameters=parameters),
@@ -156,16 +177,151 @@ def import_sorted(outside, producer):
             f"Imported: sorted outside this pipeline by {producer} ({source})."))
 
 
+# What the analyzed boundary and Nextflow's reports read from an analyzer.
+ANALYZER_EXTENSIONS = ("quality_metrics", "template_metrics", "templates", "unit_locations")
+
+
+def bundle_recording(name, channel_ids):
+    """The prepared bundle's recording of `name`, under the outside analyzer's
+    channel names when that analyzer named the same channels as the Maxwell
+    file does ("<N>" where Nextflow's NWB says "ch<N> elec<M>")."""
+    rec = si.load(data_folder / f"binary_{name}.json", base_folder=data_folder)
+    ids = [str(c) for c in channel_ids]
+    if [str(c) for c in rec.get_channel_ids()] == ids:
+        return rec
+    maxwell = [m.group(1) if (m := re.fullmatch(r"ch(\d+) elec\d+", str(c))) else str(c) for c in rec.get_channel_ids()]
+    if maxwell != ids:
+        raise SystemExit(f"{name}: the outside analyzer's channels differ from the prepared recording's")
+    return rec.rename_channels(new_channel_ids=list(channel_ids))
+
+
+def analyzed_names(data):
+    names = sorted(p.name[len("postprocessed_"):-len(".zarr")] for p in data.glob("postprocessed_*.zarr"))
+    if not names:
+        raise SystemExit("No analyzer (postprocessed_*.zarr) among the inputs")
+    return names
+
+
+def import_analyzed(outside, producer):
+    names = prepared_names(data_folder)
+    for name in names:
+        start, t0 = datetime.now(), time.perf_counter()
+        source = outside_for(outside, name, len(names))
+        analyzer = si.load_sorting_analyzer(source / "analyzer", load_extensions=True)
+        missing = [e for e in ANALYZER_EXTENSIONS if not analyzer.has_extension(e)]
+        if missing:
+            raise SystemExit(f"{name}: the outside analyzer lacks {', '.join(missing)}")
+        # The analyzer was made on this recording (imported, or the pipeline's
+        # own): same channels, frames, rate, type and positions, checked here.
+        analyzer.set_temporary_recording(bundle_recording(name, analyzer.channel_ids))
+        logging.info("%s: importing an analyzer of %d units from %s", name, analyzer.get_num_units(), source)
+        analyzer.save_as(format="zarr", folder=results_folder / f"postprocessed_{name}.zarr")
+        extensions = sorted(analyzer.get_loaded_extension_names())
+        parameters = {"recording_name": name, "imported_from": str(source / "analyzer"),
+                      "imported_producer": producer, "extensions": extensions}
+        (results_folder / f"data_process_postprocessing_{name}.json").write_text(record(
+            "Ephys postprocessing", "Imported ephys postprocessing", parameters,
+            {"units": int(analyzer.get_num_units())}, start, np.floor(time.perf_counter() - t0),
+            f"Imported: units tidied outside this pipeline by {producer} ({source / 'analyzer'})."))
+
+
+def import_curated(outside, producer):
+    names = analyzed_names(data_folder)
+    for name in names:
+        start, t0 = datetime.now(), time.perf_counter()
+        source = outside_for(outside, name, len(names))
+        curation = json.loads((source / "curation.json").read_text())
+        analyzer = si.load_sorting_analyzer(data_folder / f"postprocessed_{name}.zarr", load_extensions=False)
+        units = [str(u) for u in analyzer.unit_ids]
+        kept = {str(u) for u in curation["kept"]}
+        if kept - set(units):
+            raise SystemExit(f"{name}: the outside curation keeps units the analyzer does not have")
+        qc = np.array([u in kept for u in units], dtype=bool)
+        np.save(results_folder / f"qc_{name}.npy", qc)
+        # No classifier ran: every unit says so (the boundary wants a row per unit).
+        (results_folder / f"unit_classifier_{name}.csv").write_text(
+            "decoder_label,decoder_probability\n" + "unclassified,0.0\n" * len(units))
+        parameters = {"recording_name": name, "imported_from": str(source / "curation.json"),
+                      "imported_producer": producer, "rule": curation.get("rule", "")}
+        (results_folder / f"data_process_curation_{name}.json").write_text(record(
+            "Ephys curation", "Imported curation", parameters,
+            {"total_units": len(units), "passing_qc": int(qc.sum()), "failing_qc": int((~qc).sum())},
+            start, np.floor(time.perf_counter() - t0),
+            f"Imported: curated outside this pipeline by {producer} ({curation.get('rule', '')}); "
+            "no unit classifier ran (every unit is \"unclassified\")."))
+
+
+BURST_FILES = re.compile(r"network_results\.json|network_plot_data\.npz|unit_stats\.csv|raster_.*")
+
+
+def import_reported(outside, producer, bundle):
+    names = json.loads((bundle / "bundle.json").read_text())["recording_ids"]
+    data = bundle / "data"
+    for name in names:
+        source = outside_for(outside, name, len(names))
+        analyzer = si.load_sorting_analyzer(data / f"postprocessed_{name}.zarr", load_extensions=False)
+        fs = analyzer.sampling_frequency
+        units = {str(u): u for u in analyzer.unit_ids}
+        times_file = source / "spike_times.npy"
+        times = np.load(times_file, allow_pickle=True).item() if times_file.is_file() else {}
+        # The outside trains must be this analyzer's, unit for unit and spike for spike.
+        for key, values in times.items():
+            if str(key) not in units:
+                raise SystemExit(f"{name}: the outside report has unit {key!r}, which the analyzer does not")
+            expected = analyzer.sorting.get_unit_spike_train(units[str(key)], segment_index=0) / fs
+            if not (isinstance(values, np.ndarray) and values.dtype == expected.dtype
+                    and values.tobytes() == expected.tobytes()):
+                raise SystemExit(f"{name}: the outside report's spike times of unit {key!r} differ from the analyzer's")
+        count = sum(bool(len(v)) for v in times.values())
+        reports, bursts = results_folder / "reports" / name, results_folder / "bursts" / name
+        reports.mkdir(parents=True)
+        bursts.mkdir(parents=True)
+        for f in sorted(source.iterdir()):
+            if f.is_file() and f.name not in ("spike_times.npy", "network_results.json"):
+                shutil.copy2(f, (bursts if BURST_FILES.fullmatch(f.name) else reports) / f.name)
+        if times_file.is_file():
+            shutil.copy2(times_file, reports / "spike_times.npy")
+        else:
+            np.save(reports / "spike_times.npy", {})
+        burst_file = source / "network_results.json"
+        if burst_file.is_file():
+            result = json.loads(burst_file.read_text())
+            if result.get("n_units") != count:
+                raise SystemExit(f"{name}: the outside bursts count {result.get('n_units')} units, its spike times {count}")
+            if "burstlets" not in result:
+                result["burstlets"] = result.get("burst_fragments")
+        elif count:
+            raise SystemExit(f"{name}: the outside report has spike times but no network_results.json")
+        else:
+            result = {family: {"events": [], "metrics": {}} for family in ("burstlets", "network_bursts", "superbursts")}
+            result["n_units"] = 0
+        result["status"] = "ok" if count else "no_spikes"
+        (bursts / "network_results.json").write_text(json.dumps(result, indent=2))
+        total = int(analyzer.get_num_units())
+        summary = {"timestamp": str(datetime.now()), "n_units_total": total, "n_units_curated": len(times),
+                   "curation_applied": (source / "rejection_log.xlsx").is_file(),
+                   "status": "no_detected_units" if not total else "ok" if times else "no_curated_units",
+                   "imported_from": str(source), "imported_producer": producer,
+                   "notes": f"Imported: reported outside this pipeline by {producer} ({source})."}
+        (reports / "report_summary.json").write_text(json.dumps(summary, indent=2))
+        logging.info("%s: imported reports of %d of %d units from %s", name, len(times), total, source)
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
     p = argparse.ArgumentParser()
-    p.add_argument("kind", choices=["prepared", "sorted"])
+    p.add_argument("kind", choices=["prepared", "sorted", "analyzed", "curated", "reported"])
     p.add_argument("--outside", default="../data/outside_input")
     p.add_argument("--producer", default="an outside pipeline")
+    p.add_argument("--bundle", default="../data/bundle", help="reported: the analyzed bundle")
     a = p.parse_args()
     results_folder.mkdir(parents=True, exist_ok=True)
     outside = Path(a.outside).resolve()
     if not outside.exists():
         raise SystemExit(f"No outside result at {outside}")
-    (import_prepared if a.kind == "prepared" else import_sorted)(outside, a.producer)
+    if a.kind == "reported":
+        import_reported(outside, a.producer, Path(a.bundle).resolve())
+    else:
+        {"prepared": import_prepared, "sorted": import_sorted, "analyzed": import_analyzed,
+         "curated": import_curated}[a.kind](outside, a.producer)
     logging.info("IMPORT %s done", a.kind)

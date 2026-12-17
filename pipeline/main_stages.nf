@@ -4,7 +4,7 @@ nextflow.enable.dsl = 2
 include { loadLaunchSettings } from './settings'
 include { meaReadJson } from './json_values'
 include { MEA_PREPROCESSING; MEA_KILOSORT4; MEA_ANALYSIS; MEA_REPORTING; MEA_FINAL_EXPORT } from './stages'
-include { MEA_IMPORT_PREPARED; MEA_IMPORT_SORTED } from './stages'
+include { MEA_IMPORT_PREPARED; MEA_IMPORT_SORTED; MEA_IMPORT_ANALYZED; MEA_IMPORT_REPORTED } from './stages'
 
 params.stage = 'all'
 params.units_file = null
@@ -19,14 +19,16 @@ params.git_repo_prefix = System.getenv('GIT_REPO_PREFIX') ?: 'https://github.com
 params.report_container_image = null
 params.container_images = [:]
 // Opt-in imports (docs/IMPORTING_OUTSIDE_RESULTS.md): an outside cleaned
-// recording or Kilosort4 sorting in place of that stage. One unit: --import_path;
-// a units_file: each row's "import". --import_producer names who made it.
+// recording, Kilosort4 sorting, tidied units or reports in place of that stage.
+// One unit: --import_path; a units_file: each row's "import". --import_producer
+// names who made it.
 params.import_path = null
 params.import_producer = null
 
 def selected = params.stage.toString()
-if (!(selected in ['all','preprocessing','sorting','analysis','reporting','export','import_prepared','import_sorted']))
-    error 'stage must be all, preprocessing, sorting, analysis, reporting, export, import_prepared or import_sorted.'
+def imports = ['import_prepared','import_sorted','import_analyzed','import_reported']
+if (!(selected in ['all','preprocessing','sorting','analysis','reporting','export'] + imports))
+    error 'stage must be all, preprocessing, sorting, analysis, reporting, export, import_prepared, import_sorted, import_analyzed or import_reported.'
 def fromRaw = selected in ['all','preprocessing','import_prepared']
 def input_rows
 if (params.units_file) {
@@ -72,6 +74,14 @@ workflow {
     if (selected == 'import_sorted') {
         MEA_IMPORT_SORTED(current,launch_settings,owner_context+[step_id:'sorting',output_uri:"${owner_context.output_uri}/sorting"],outside)
         current = MEA_IMPORT_SORTED.out.units
+    }
+    if (selected == 'import_analyzed') {
+        MEA_IMPORT_ANALYZED(current,launch_settings,owner_context+[step_id:'analysis',output_uri:"${owner_context.output_uri}/analysis"],outside)
+        current = MEA_IMPORT_ANALYZED.out.units
+    }
+    if (selected == 'import_reported') {
+        MEA_IMPORT_REPORTED(current,launch_settings,owner_context+[step_id:'reporting',output_uri:"${owner_context.output_uri}/reporting"],outside)
+        current = MEA_IMPORT_REPORTED.out.units
     }
     if (selected in ['all','preprocessing']) {
         MEA_PREPROCESSING(current,launch_settings,owner_context+[step_id:'preprocessing',output_uri:"${owner_context.output_uri}/preprocessing"])

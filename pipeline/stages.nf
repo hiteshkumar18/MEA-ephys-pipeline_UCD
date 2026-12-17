@@ -17,12 +17,16 @@ include { nwb_ecephys } from './modules/nwb_ecephys'
 include { nwb_units } from './modules/nwb_units'
 include { bundle_stage as PACK_DISPATCH; bundle_stage as PACK_PREPARED; bundle_stage as PACK_SORTED;
           bundle_stage as PACK_ANALYZED; bundle_stage as PACK_REPORTED; bundle_stage as PACK_EXPORTED } from './modules/bundle_stage'
-include { import_prepared; import_sorted } from './modules/import_outside'
+include { import_prepared; import_sorted; import_analyzed; import_curated; import_reported } from './modules/import_outside'
 // The imports' own aliases, so an import can run in one launch with the stages after it.
 include { job_dispatch as import_job_dispatch } from './modules/job_dispatch'
+include { visualization as import_visualization } from './modules/visualization'
+include { results_collector as import_results_collector } from './modules/results_collector'
 include { bundle_stage as PACK_IMPORT_DISPATCH; bundle_stage as PACK_IMPORTED_PREPARED;
-          bundle_stage as PACK_IMPORTED_SORTED } from './modules/bundle_stage'
-include { verify_stage as VERIFY_IMPORT_PREPARED } from './modules/verify_stage'
+          bundle_stage as PACK_IMPORTED_SORTED; bundle_stage as PACK_IMPORTED_ANALYZED;
+          bundle_stage as PACK_IMPORTED_REPORTED } from './modules/bundle_stage'
+include { verify_stage as VERIFY_IMPORT_PREPARED; verify_stage as VERIFY_IMPORT_SORTED;
+          verify_stage as VERIFY_IMPORT_ANALYZED } from './modules/verify_stage'
 include { verify_stage as VERIFY_PREPARED; verify_stage as VERIFY_SORTED;
           verify_stage as VERIFY_ANALYZED; verify_stage as VERIFY_REPORTED } from './modules/verify_stage'
 
@@ -192,6 +196,73 @@ workflow MEA_IMPORT_SORTED {
     PACK_IMPORTED_SORTED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
     emit:
     units = PACK_IMPORTED_SORTED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+}
+
+// Opt-in: an outside SortingAnalyzer and its curation in place of
+// postprocessing and curation, on a verified sorted bundle (the pipeline's own
+// or an imported one). Visualization, the results collector and the analyzed
+// boundary are the ones MEA_ANALYSIS uses. `outside`: unit_id -> a folder with
+// analyzer/ and curation.json (or one subfolder per recording).
+workflow MEA_IMPORT_ANALYZED {
+    take: units; settings; context; outside
+    main:
+    valid = stageInputs(units).map{ meta,path -> tuple(boundaryOptions('sorted',settings,context,meta,false),path) }
+    VERIFY_IMPORT_SORTED(valid,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    verified = VERIFY_IMPORT_SORTED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+    calls = verified.map{ meta,path ->
+        if (!outside[meta.unit_id]) error "No outside analyzer given for ${meta.unit_id} (--import_path)."
+        tuple(taskOptions('import_analyzed',settings,context,meta),path,file(outside[meta.unit_id],checkIfExists:true)) }
+    import_analyzed(calls.map{ cfg,path,o -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/import_outside/code"))),
+        calls.map{ cfg,path,o -> duration(path) },calls.map{ cfg,path,o -> children(path.resolve('data')).findAll{ !it.name.equals('ecephys_session') } },
+        calls.map{ cfg,path,o -> o })
+    post = keyedProducers(import_analyzed.out.unit_results).join(keyedUnits(verified),failOnDuplicate:true,failOnMismatch:true)
+    cur_calls = post.map{ id,p,prior -> tuple(taskOptions('import_curated',settings,context,prior.meta),p,prior,file(outside[prior.meta.unit_id])) }
+    import_curated(cur_calls.map{ cfg,p,prior,o -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/import_outside/code"))),
+        cur_calls.map{ cfg,p,prior,o -> duration(prior.path) },cur_calls.map{ cfg,p,prior,o -> children(p.results) },cur_calls.map{ cfg,p,prior,o -> o })
+    curated = keyedProducers(import_curated.out.unit_results).join(post,failOnDuplicate:true,failOnMismatch:true)
+    viz_calls = curated.map{ id,c,p,prior -> tuple(taskOptions('visualization',settings,context,prior.meta),c,p,prior) }
+    import_visualization(viz_calls.map{ cfg,c,p,prior -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/visualization/code"))),
+        viz_calls.map{ cfg,c,p,prior -> duration(prior.path) },viz_calls.map{ cfg,c,p,prior -> rawSession(prior.path) },
+        viz_calls.map{ cfg,c,p,prior -> family(prior.path,'job_') },
+        viz_calls.map{ cfg,c,p,prior -> children(prior.path.resolve('data')).findAll{ !it.name.equals('ecephys_session') && !it.name.startsWith('job_') && !it.name.startsWith('spikesorted_') && !it.name.startsWith('data_process_spikesorting_') } },
+        viz_calls.map{ cfg,c,p,prior -> family(prior.path,'spikesorted_') + family(prior.path,'data_process_spikesorting_') },
+        viz_calls.map{ cfg,c,p,prior -> children(p.results) },viz_calls.map{ cfg,c,p,prior -> children(c.results) })
+    visualized = keyedProducers(import_visualization.out.unit_results).join(curated,failOnDuplicate:true,failOnMismatch:true)
+    collect_calls = visualized.map{ id,v,c,p,prior -> tuple(taskOptions('results_collector',settings,context,prior.meta,[input_path:rawSession(prior.path).toString()]),v,c,p,prior) }
+    import_results_collector(collect_calls.map{ cfg,v,c,p,prior -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/results_collector/code"))),
+        collect_calls.map{ cfg,v,c,p,prior -> duration(prior.path) },
+        collect_calls.map{ cfg,v,c,p,prior -> rawSession(prior.path) },collect_calls.map{ cfg,v,c,p,prior -> family(prior.path,'job_') },
+        collect_calls.map{ cfg,v,c,p,prior -> children(prior.path.resolve('data')).findAll{ !it.name.equals('ecephys_session') && !it.name.startsWith('job_') && !it.name.startsWith('spikesorted_') && !it.name.startsWith('data_process_spikesorting_') } },
+        collect_calls.map{ cfg,v,c,p,prior -> family(prior.path,'spikesorted_') + family(prior.path,'data_process_spikesorting_') },
+        collect_calls.map{ cfg,v,c,p,prior -> children(p.results) },collect_calls.map{ cfg,v,c,p,prior -> children(c.results) },collect_calls.map{ cfg,v,c,p,prior -> children(v.results) })
+    collected = keyedProducers(import_results_collector.out.unit_results).join(visualized,failOnDuplicate:true,failOnMismatch:true)
+    requests = collected.map{ id,r,v,c,p,prior -> assemble('analyzed',prior.meta,settings,context,prior.path,
+        [p+[name:'import_analyzed'],c+[name:'import_curated'],v+[name:'visualization'],r+[name:'results_collector',role:'collector',destination:'data/collected']]) }
+    PACK_IMPORTED_ANALYZED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    emit:
+    units = PACK_IMPORTED_ANALYZED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+}
+
+// Opt-in: outside reports and network bursts in place of MEA_REPORTING, on a
+// verified analyzed bundle (the pipeline's own or an imported one). Their
+// spike times must be the bundle analyzer's own trains (checked by the capsule
+// and again by the reported boundary). `outside`: unit_id -> the report folder.
+workflow MEA_IMPORT_REPORTED {
+    take: units; settings; context; outside
+    main:
+    valid = stageInputs(units).map{ meta,path -> tuple(boundaryOptions('analyzed',settings,context,meta,false),path) }
+    VERIFY_IMPORT_ANALYZED(valid,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    verified = VERIFY_IMPORT_ANALYZED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
+    calls = verified.map{ meta,path ->
+        if (!outside[meta.unit_id]) error "No outside report given for ${meta.unit_id} (--import_path)."
+        tuple(taskOptions('import_reported',settings,context,meta),path,file(outside[meta.unit_id],checkIfExists:true)) }
+    import_reported(calls.map{ cfg,path,o -> cfg },channel.value(meaCodeInput(file("${moduleDir}/../capsules/import_outside/code"))),
+        calls.map{ cfg,path,o -> path },calls.map{ cfg,path,o -> o })
+    joined = keyedProducers(import_reported.out.unit_results).join(keyedUnits(verified),failOnDuplicate:true,failOnMismatch:true)
+    requests = joined.map{ id,p,prior -> assemble('reported',prior.meta,settings,context,prior.path,[p+[name:'import_reported']]) }
+    PACK_IMPORTED_REPORTED(requests,channel.value(meaCodeInput(file("${moduleDir}/helpers"))),channel.value(meaCodeInput(file("${moduleDir}/../capsules/kilosort4/code/outcomes.py"))),channel.value(meaCodeInput(file("${moduleDir}/components/maxwell/components/common/python"))))
+    emit:
+    units = PACK_IMPORTED_REPORTED.out.units.map{ cfg,path -> tuple(cfg.unit_meta,path) }
 }
 
 workflow MEA_KILOSORT4 {
