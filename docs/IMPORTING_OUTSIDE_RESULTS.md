@@ -21,7 +21,7 @@ direction an honest, verified entry.
 |---|---|---|---|
 | `import_prepared` | `preprocessing` | raw input as `preprocessing` does + `--import_path` (a SpikeInterface recording folder or JSON) | `preprocessed_<rec>/`, `binary_<rec>.json`, `preprocessed_<rec>.json`, `preprocessedviz_<rec>.json`, `data_process_preprocessing_<rec>.json` |
 | `import_sorted` | `sorting` | a prepared bundle (`--input_bundle`) + `--import_path` (a Kilosort4 SpikeInterface sorting folder with its `spikeinterface_log.json`) | `spikesorted_<rec>/` (with the sorter log), `data_process_spikesorting_<rec>.json` |
-| `import_analyzed` | postprocessing and curation (`analysis`) | a sorted bundle + `--import_path` (a folder with `analyzer/`, a SpikeInterface SortingAnalyzer with quality metrics, template metrics, templates and unit locations, and `curation.json`, `{"kept": [unit ids], "rule": "..."}`) | `postprocessed_<rec>.zarr` (the analyzer on the bundle's prepared recording), `data_process_postprocessing_<rec>.json`; `qc_<rec>.npy` (the outside curation's decision), `unit_classifier_<rec>.csv` (every unit `unclassified`: no classifier ran), `data_process_curation_<rec>.json`. Then this pipeline's visualization and results collector, unchanged |
+| `import_analyzed` | postprocessing and curation (`analysis`) | a sorted bundle + `--import_path` (a folder with `analyzer/`, a SpikeInterface SortingAnalyzer with quality metrics, template metrics, templates and unit locations, and `curation.json`, `{"kept": [unit ids], "rule": "..."}`) | `postprocessed_<rec>.zarr` (the analyzer on the bundle's prepared recording), `data_process_postprocessing_<rec>.json`; `qc_<rec>.npy` (the outside curation's decision), `unit_classifier_<rec>.csv` (every unit `sua`, probability 1.0, as `capsules/curation` labels its own units while its UnitRefine classifiers are switched off), `data_process_curation_<rec>.json`. Then this pipeline's visualization and results collector, unchanged |
 | `import_reported` | `reporting` | an analyzed bundle + `--import_path` (the outside report folder: `spike_times.npy`, `network_results.json`, its other files) | `reports/<rec>/` (the outside report files, its `spike_times.npy`, a `report_summary.json`), `bursts/<rec>/` (its burst files; `network_results.json` gains `burstlets`, the name this pipeline uses for MEA-Analysis's `burst_fragments`, and `status`) |
 
 The existing boundaries (`PACK_PREPARED`, `PACK_SORTED`, `PACK_ANALYZED`,
@@ -96,7 +96,9 @@ results.
 
 ## Not covered
 
-- A unit classifier for imported units: they are all `unclassified`.
+- A unit classifier: none runs on imported units, as none runs on this
+  pipeline's own (its UnitRefine classifiers are commented out in
+  `capsules/curation`); both are labelled `sua`, 1.0.
 - Several recordings per unit: the outside folder holds one subfolder per
   recording, named after it (handled, not yet run on real data; the runs above
   had one recording per unit).

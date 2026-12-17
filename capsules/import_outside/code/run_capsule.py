@@ -15,8 +15,9 @@ for writes, so the unchanged stage boundary packs and verifies them:
             SortingAnalyzer, on the bundle's prepared recording) and
             data_process_postprocessing_<rec>.json.
   curated   (stands in for curation): qc_<rec>.npy (the outside curation's
-            decision per unit), unit_classifier_<rec>.csv (every unit
-            "unclassified": no classifier ran) and data_process_curation_<rec>.json.
+            decision per unit), unit_classifier_<rec>.csv (every unit "sua",
+            probability 1.0, as the curation capsule writes while its UnitRefine
+            classifiers are switched off) and data_process_curation_<rec>.json.
             Visualization and the results collector then run as in the
             analysis stage.
   reported  (stands in for reporting): reports/<rec>/ (the outside reports, its
@@ -238,17 +239,19 @@ def import_curated(outside, producer):
             raise SystemExit(f"{name}: the outside curation keeps units the analyzer does not have")
         qc = np.array([u in kept for u in units], dtype=bool)
         np.save(results_folder / f"qc_{name}.npy", qc)
-        # No classifier ran: every unit says so (the boundary wants a row per unit).
+        # As capsules/curation labels its own units while its UnitRefine
+        # classifiers are switched off: every unit "sua", probability 1.0.
         (results_folder / f"unit_classifier_{name}.csv").write_text(
-            "decoder_label,decoder_probability\n" + "unclassified,0.0\n" * len(units))
+            "decoder_label,decoder_probability\n" + "sua,1.0\n" * len(units))
         parameters = {"recording_name": name, "imported_from": str(source / "curation.json"),
                       "imported_producer": producer, "rule": curation.get("rule", "")}
         (results_folder / f"data_process_curation_{name}.json").write_text(record(
             "Ephys curation", "Imported curation", parameters,
             {"total_units": len(units), "passing_qc": int(qc.sum()), "failing_qc": int((~qc).sum())},
             start, np.floor(time.perf_counter() - t0),
-            f"Imported: curated outside this pipeline by {producer} ({curation.get('rule', '')}); "
-            "no unit classifier ran (every unit is \"unclassified\")."))
+            f"Imported: curated outside this pipeline by {producer} ({curation.get('rule', '')}). "
+            f"SUA: {len(units)} / {len(units)}, as this pipeline's curation labels units while its "
+            "classifiers are switched off."))
 
 
 BURST_FILES = re.compile(r"network_results\.json|network_plot_data\.npz|unit_stats\.csv|raster_.*")
