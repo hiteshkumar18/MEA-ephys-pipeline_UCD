@@ -54,12 +54,30 @@ path), `code.parameters.imported_producer` (`--import_producer`), and notes that
 begin with "Imported". `stage_provenance` names the process (`import_prepared` /
 `import_sorted`). A bundle never hides that a stage ran elsewhere.
 
+## Tested on real data (2026-12-16)
+
+On the MEA Bench's test bench, one real organoid well (Maxwell MaxTwo, 183
+channels, 300 s) on labtower1, with this branch as the bench's Nextflow root
+and the stages unchanged otherwise:
+
+| Run | What was imported | Then | Checks passed |
+|---|---|---|---|
+| I1 | MEA-Analysis's cleaned recording (`import_prepared`) | `sorting`, `analysis` | import_prepared, prepared, sorting, analysis |
+| I2 | MEA-Analysis's cleaned recording and its Kilosort4 sorting (`import_prepared`, `import_sorted`) | `analysis`, `reporting` | import_prepared, import_sorted, analysis, reporting |
+| I3 | MEA-Analysis's Kilosort4 sorting of this pipeline's cleaned recording (`import_sorted`) | `analysis` | preprocessing, import_sorted, analysis |
+
+Each bundle's records name the import ("Imported ephys preprocessing",
+"Imported spike sorting", producer "MEA Orchestration (MEA-Analysis)"); the
+de-duplication, curation and later stages ran as for this pipeline's own
+results.
+
 ## Not covered
 
 - Importing an analyzer (`analyzed`): that bundle also needs curation, the unit
   classifier, visualization and the collected families; not drafted.
 - Several recordings per unit: the outside folder holds one subfolder per
-  recording, named after it (handled, not yet run on real data).
+  recording, named after it (handled, not yet run on real data; the runs above
+  had one recording per unit).
 - Only checked with Nextflow 26.04.6 (not the NERSC 23.08.0-edge path).
 
 ## Example
