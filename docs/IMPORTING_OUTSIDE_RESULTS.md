@@ -59,8 +59,8 @@ collector, packers and verifiers under their own aliases.
   boundary accepts no other sorter), its spikes lie inside the prepared
   recording, its sampling frequency matches; the outside analyzer has the
   extensions the analyzed boundary and the reports read, and matches the
-  prepared recording (channels, frames, rate, sample type, positions; Maxwell
-  channel names `<N>` are matched to the NWB's `ch<N> elec<M>`); the curation
+  prepared recording (channels by name and order, frames, rate, sample type,
+  positions: the NWB export finds each unit's channels by those names); the curation
   keeps only units the analyzer has; the reported spike times are the bundle
   analyzer's own trains, unit for unit and spike for spike, and the burst
   result counts the same units.

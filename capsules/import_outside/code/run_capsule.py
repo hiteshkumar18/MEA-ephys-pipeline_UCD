@@ -183,17 +183,13 @@ ANALYZER_EXTENSIONS = ("quality_metrics", "template_metrics", "templates", "unit
 
 
 def bundle_recording(name, channel_ids):
-    """The prepared bundle's recording of `name`, under the outside analyzer's
-    channel names when that analyzer named the same channels as the Maxwell
-    file does ("<N>" where Nextflow's NWB says "ch<N> elec<M>")."""
+    """The prepared bundle's recording of `name`. The outside analyzer must use
+    its channel names: the NWB export finds each unit's channels by them."""
     rec = si.load(data_folder / f"binary_{name}.json", base_folder=data_folder)
-    ids = [str(c) for c in channel_ids]
-    if [str(c) for c in rec.get_channel_ids()] == ids:
-        return rec
-    maxwell = [m.group(1) if (m := re.fullmatch(r"ch(\d+) elec\d+", str(c))) else str(c) for c in rec.get_channel_ids()]
-    if maxwell != ids:
-        raise SystemExit(f"{name}: the outside analyzer's channels differ from the prepared recording's")
-    return rec.rename_channels(new_channel_ids=list(channel_ids))
+    if [str(c) for c in rec.get_channel_ids()] != [str(c) for c in channel_ids]:
+        raise SystemExit(f"{name}: the outside analyzer's channels are not the prepared recording's "
+                         f"(names or order differ: {list(channel_ids[:3])}... vs {list(rec.get_channel_ids()[:3])}...)")
+    return rec
 
 
 def analyzed_names(data):
