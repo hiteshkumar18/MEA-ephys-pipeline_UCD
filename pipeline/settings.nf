@@ -215,6 +215,7 @@ def loadLaunchSettings(Map parameters, pipelineRoot) {
         torch_device: effective_device, resources: resources,
         input_path: options.ecephys_path, results_path: options.results_path,
         publish_overwrite: options.publish_overwrite,
+        import_producer: options.import_producer,
         producer_serialization_sources: serialization_sources,
         git_repo_prefix: options.git_repo_prefix,
         container_images: images, report_container_image: images.analysis,
@@ -247,7 +248,10 @@ def processOptions(String name, Map launch) {
         results_collector: 'RESULTS_COLLECTOR', quality_control: 'QUALITY_CONTROL',
         quality_control_collector: 'QUALITY_CONTROL_COLLECTOR', nwb_ecephys: 'NWB_ECEPHYS',
         nwb_units: 'NWB_UNITS']
-    if (!(name in pinKeys) && !(name in ['report_generation', 'burst_detection'])) {
+    // An imported outside result stands in for the stage it replaces (modules/import_outside.nf).
+    def importRoles = [import_prepared: 'preprocessing', import_sorted: 'spikesort_kilosort4',
+        import_analyzed: 'postprocessing', import_curated: 'curation', import_reported: 'report_generation']
+    if (!(name in pinKeys) && !(name in ['report_generation', 'burst_detection']) && !(name in importRoles)) {
         error "Unknown MEA process: ${name}"
     }
     def image = name in ['nwb_ecephys', 'nwb_units'] ? launch.container_images.nwb :
@@ -279,6 +283,7 @@ def processOptions(String name, Map launch) {
             Boolean.parseBoolean(launch.publish_overwrite.toString())
     }
     if (name == 'results_collector') result.input_path = launch.input_path
-    result.putAll(producerLocationOptions(name, launch.producer_serialization_sources ?: [:]))
+    if (name in importRoles) result.import_producer = launch.import_producer ?: 'an outside pipeline'
+    result.putAll(producerLocationOptions(importRoles[name] ?: name, launch.producer_serialization_sources ?: [:]))
     return result
 }

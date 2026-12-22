@@ -95,7 +95,8 @@ def remap_extractor_path(recording_dict, base_folder, relative_to=None):
     path_list_iter = extractor_dict_iterator(recording_dict)
     access_paths = {}
     for path_iter in path_list_iter:
-        if path_iter.name in ("file_path", "folder_path"):
+        # file_paths: a binary recording's list of files, one element each.
+        if path_iter.name in ("file_path", "folder_path", "file_paths"):
             access_path = path_iter.access_path
             access_paths[access_path] = path_iter.value
     # make paths absolute
